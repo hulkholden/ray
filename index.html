@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#06090e" />
+    <link rel="icon" type="image/svg+xml" href="./mark.svg" />
+    <title>Ray · Deep Space</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body class="loading">
+    <canvas id="view" aria-label="First-person view of the ship" tabindex="0"></canvas>
+    <div id="loading" role="status">
+      <img width="56" height="50" src="./mark.svg" alt="" />
+      <strong id="status">Loading Operations</strong>
+      <div class="loader"></div>
+      <p id="reason"></p>
+      <button id="reload" hidden>Reload</button>
+    </div>
+    <div id="hud">
+      <header>
+        <div class="brand" aria-label="Ray">
+          <img src="./mark.svg" alt="" />
+          <svg viewBox="0 0 72 20" aria-hidden="true">
+            <path
+              d="M0 1h15q6 0 6 6 0 4-4 5.3L22 19h-6.7l-4.4-6H5.5v6H0zm5.5 4.6v3.1h8q1.9 0 1.9-1.6t-1.9-1.5z"
+              fill-rule="evenodd"
+            />
+            <path d="M23 19 33 1h6l10 18h-6l-1.6-3H30.6L29 19zm9.8-7.3h6.4L36 5.9z" fill-rule="evenodd" />
+            <path d="M46 1h6.8L59 8.3 65.2 1H72L62 12.6V19h-6v-6.4z" />
+          </svg>
+        </div>
+        <span class="divider"></span>
+        <button id="location" class="glass" type="button" aria-haspopup="dialog" title="Change scene">
+          <span id="deck">Deck 07</span><i>/</i><b id="level">Operations</b>
+          <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
+        <nav aria-label="Viewer">
+          <button
+            class="glass icon"
+            id="audio"
+            aria-label="Enable sound"
+            title="Enable sound (M)"
+            aria-pressed="false"
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M11 4 5.5 9H2v6h3.5l5.5 5z" />
+              <path class="off" d="m16 10 5 5m0-5-5 5" />
+              <path class="on" d="M15 8q4 4 0 8m3-11q7 7 0 14" />
+            </svg>
+          </button>
+          <button
+            class="glass icon"
+            id="help"
+            title="Controls (H)"
+            aria-label="Controls"
+            aria-haspopup="dialog"
+          >
+            <svg viewBox="0 0 24 24">
+              <rect x="1.5" y="5" width="21" height="14" rx="2.5" />
+              <path
+                d="M5.5 9h.1M9.8 9h.1M14.1 9h.1M18.4 9h.1M5.5 12h.1M9.8 12h.1M14.1 12h.1M18.4 12h.1M8.5 15.2h7"
+              />
+            </svg>
+          </button>
+          <button
+            class="glass icon"
+            id="settings"
+            title="Render settings"
+            aria-label="Render settings"
+            aria-haspopup="dialog"
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M3 7h3m5 0h10M3 17h10m5 0h3" />
+              <circle cx="8.5" cy="7" r="2.5" />
+              <circle cx="15.5" cy="17" r="2.5" />
+            </svg>
+          </button>
+          <button
+            class="glass icon"
+            id="fullscreen"
+            aria-label="Enter fullscreen"
+            title="Enter fullscreen"
+            aria-pressed="false"
+          >
+            <svg viewBox="0 0 24 24">
+              <path class="off" d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" />
+              <path class="on" d="M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5" />
+            </svg>
+          </button>
+        </nav>
+      </header>
+      <span class="reticle"></span>
+      <footer>
+        <div class="shortcuts">
+          <span class="walk"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>Move</span>
+          <span class="look"
+            ><svg viewBox="0 0 24 24">
+              <rect x="5" y="1.5" width="14" height="21" rx="7" />
+              <path d="M12 6v4" /></svg
+            >Look</span
+          >
+          <span class="sprint"><kbd>Shift</kbd>Sprint</span>
+          <span class="fly" hidden><kbd>Q</kbd><kbd>E</kbd>Down / Up</span>
+          <button id="camera" aria-pressed="false" title="Toggle camera (C)">
+            <kbd>C</kbd><span id="mode">Free camera</span>
+          </button>
+        </div>
+        <div class="touch">Left to move · Right to look</div>
+        <div class="telemetry">
+          <button
+            id="togglePrimary"
+            aria-keyshortcuts="P"
+            title="Switch primary rays (P) · GPU time for the primary pass"
+          >
+            <span id="primaryMode">Hybrid</span><span id="primaryTime" hidden></span>
+          </button>
+          <span id="renderSize" title="Internal render resolution"></span>
+          <span class="rate"
+            ><svg viewBox="0 0 24 18"><path d="M1 10h4l3-8 5 14 3-8 2 2h5" /></svg><b id="fps">—</b> FPS</span
+          >
+          <span class="count"><i></i><b id="samples">0</b> <span id="unit">samples</span></span>
+        </div>
+      </footer>
+    </div>
+    <dialog id="scenes" aria-labelledby="sceneTitle">
+      <h2 id="sceneTitle">Select scene</h2>
+      <div id="decks"></div>
+    </dialog>
+    <dialog id="preferences" aria-labelledby="prefTitle">
+      <h2 id="prefTitle">Render settings</h2>
+      <div class="row">
+        <label for="primary">Primary rays <kbd>P</kbd></label>
+        <select id="primary">
+          <option value="hybrid">Hybrid (rasterized)</option>
+          <option value="traced">Ray traced</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="resolution">Moving resolution</label>
+        <select id="resolution">
+          <option value="adaptive">Adaptive</option>
+          <option value="fixed">Full</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="target">Navigation target (FPS)</label>
+        <select id="target">
+          <option>30</option>
+          <option>45</option>
+          <option selected>60</option>
+          <option>90</option>
+          <option>120</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="exposure">Exposure</label
+        ><input type="range" id="exposure" min="-1.5" max="1.5" value="0" step="0.05" /><output for="exposure"
+          >0.00</output
+        >
+      </div>
+      <div class="row">
+        <label for="bloom">Bloom</label
+        ><input type="range" id="bloom" min="0" max="2" value="1" step="0.05" /><output for="bloom"
+          >1.00</output
+        >
+      </div>
+      <div class="row">
+        <label for="fog">Atmosphere</label
+        ><input type="range" id="fog" min="0" max="2" value="1" step="0.05" /><output for="fog">1.00</output>
+      </div>
+      <div class="row">
+        <label for="flight">Free camera</label><input type="checkbox" id="flight" role="switch" />
+      </div>
+      <button class="action" id="defaults">Restore defaults</button>
+    </dialog>
+    <dialog id="controls" aria-labelledby="controlTitle">
+      <h2 id="controlTitle">Controls</h2>
+      <dl>
+        <div>
+          <dt>Move</dt>
+          <dd>W A S D</dd>
+        </div>
+        <div>
+          <dt>Look around</dt>
+          <dd>Drag or arrow keys</dd>
+        </div>
+        <div>
+          <dt>Capture mouse</dt>
+          <dd>Click scene</dd>
+        </div>
+        <div>
+          <dt>Release mouse</dt>
+          <dd>Esc</dd>
+        </div>
+        <div>
+          <dt>Sprint</dt>
+          <dd>Shift</dd>
+        </div>
+        <div>
+          <dt>Toggle free camera</dt>
+          <dd>C</dd>
+        </div>
+        <div>
+          <dt>Descend / ascend in flight</dt>
+          <dd>Q / E</dd>
+        </div>
+        <div>
+          <dt>Switch primary rays</dt>
+          <dd>P</dd>
+        </div>
+        <div>
+          <dt>Switch scene</dt>
+          <dd>1 / 2</dd>
+        </div>
+        <div>
+          <dt>Sound</dt>
+          <dd>M</dd>
+        </div>
+        <div>
+          <dt>Hide interface</dt>
+          <dd>I</dd>
+        </div>
+        <div>
+          <dt>Controls</dt>
+          <dd>H</dd>
+        </div>
+      </dl>
+      <button class="action" id="reset">Reset view <kbd>R</kbd></button>
+    </dialog>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
