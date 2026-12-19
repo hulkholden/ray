@@ -217,12 +217,22 @@ async function changeScene() {
 function tick(now) {
   if (failed) return
   requestAnimationFrame(tick)
-  if (!scene || pending >= 2 || document.hidden || !innerWidth || !innerHeight) return
+  if (!scene || pending >= 1 || document.hidden || !innerWidth || !innerHeight) return
   submit(now).catch(unavailable)
 }
 
 let measuredEpoch = 0
+let measuredSize = ''
 const timings = []
+function recordPrimaryTime(ms, epoch, width, height) {
+  if (failed || epoch !== sampler.epoch || width + '×' + height !== measuredSize) return
+  timings.push(ms)
+  if (timings.length > 7) timings.shift()
+  const median = [...timings].sort((a, b) => a - b)[Math.floor(timings.length / 2)]
+  $('primaryTime').textContent = median.toFixed(1) + ' ms'
+  $('primaryTime').hidden = false
+}
+
 async function submit(now) {
   const [width, height] = viewport(innerWidth, innerHeight, devicePixelRatio)
   if (width !== canvas.width || height !== canvas.height) {
@@ -247,31 +257,24 @@ async function submit(now) {
     $('fps').textContent = '—'
     $('primaryTime').hidden = true
   }
+  const dimensions = plan.width + '×' + plan.height
+  if (measuredSize !== dimensions) {
+    measuredSize = dimensions
+    timings.length = 0
+    $('primaryTime').hidden = true
+  }
   const start = performance.now()
   const active = scene
   pending++
-  let primaryMs
   try {
-    primaryMs = await renderer.draw(scene, camera, plan, settings)
+    await renderer.draw(scene, camera, plan, settings)
   } finally {
     pending--
   }
   if (scene !== active || failed || plan.epoch !== sampler.epoch) return
   body.remove('loading')
   sampler.complete(plan, performance.now() - start)
-  const dimensions = plan.width + '×' + plan.height
-  if ($('renderSize').textContent !== dimensions) {
-    $('renderSize').textContent = dimensions
-    timings.length = 0
-    $('primaryTime').hidden = true
-  }
-  if (primaryMs !== undefined) {
-    timings.push(primaryMs)
-    if (timings.length > 7) timings.shift()
-    const median = [...timings].sort((a, b) => a - b)[Math.floor(timings.length / 2)]
-    $('primaryTime').textContent = median.toFixed(1) + ' ms'
-    $('primaryTime').hidden = false
-  }
+  if ($('renderSize').textContent !== dimensions) $('renderSize').textContent = dimensions
   if (!rateStart) rateStart = now
   else frames++
   if (now - rateStart > 500) {
@@ -290,7 +293,7 @@ document.addEventListener('visibilitychange', () => {
 
 async function start() {
   if (location.hash === '#gallery') $('status').textContent = 'Loading Gallery'
-  renderer = await createRenderer(canvas, unavailable)
+  renderer = await createRenderer(canvas, unavailable, recordPrimaryTime)
   window.addEventListener('hashchange', changeScene)
   changeScene()
   requestAnimationFrame(tick)

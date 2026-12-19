@@ -182,8 +182,9 @@ function prepareDeck(device, pipes, world, geometry, shared) {
 }
 
 // Measure just the first visibility pass. A single asynchronous readback
-// every few frames keeps the comparison independent of display refresh.
-function primaryTimer(device) {
+// every few frames keeps the comparison independent of display refresh and
+// never delays frame pacing or adaptive resolution measurements.
+function primaryTimer(device, onTiming) {
   const querySet = device.createQuerySet({ type: 'timestamp', count: 2 })
   const resolve = device.createBuffer({
     size: 16,
@@ -200,22 +201,26 @@ function primaryTimer(device) {
       encoder.resolveQuerySet(querySet, 0, 2, resolve, 0)
       encoder.copyBufferToBuffer(resolve, 0, readback, 0, 16)
     },
-    async read() {
-      await readback.mapAsync(GPUMapMode.READ)
-      const [start, end] = new BigUint64Array(readback.getMappedRange())
-      readback.unmap()
-      if (end >= start) return Number(end - start) / 1e6
+    read(epoch, width, height) {
+      readback
+        .mapAsync(GPUMapMode.READ)
+        .then(() => {
+          const [start, end] = new BigUint64Array(readback.getMappedRange())
+          readback.unmap()
+          if (end >= start) onTiming?.(Number(end - start) / 1e6, epoch, width, height)
+        })
+        .catch(() => {})
     },
   }
 }
 
-export async function createRenderer(canvas, fail) {
+export async function createRenderer(canvas, fail, onTiming) {
   if (!navigator.gpu) throw Error('WebGPU unavailable')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter) throw Error('WebGPU unavailable')
   const timestamps = adapter.features.has('timestamp-query')
   const device = await adapter.requestDevice({ requiredFeatures: timestamps ? ['timestamp-query'] : [] })
-  const timer = timestamps ? primaryTimer(device) : null
+  const timer = timestamps ? primaryTimer(device, onTiming) : null
   device.lost.then((info) => fail(Error(info.message || 'The GPU connection was lost')))
   device.addEventListener('uncapturederror', (event) => fail(event.error))
   const context = canvas.getContext('webgpu')
@@ -258,8 +263,9 @@ export async function createRenderer(canvas, fail) {
   function draw(scene, camera, plan, settings) {
     const { width, height, stride, sample, moving } = plan
     if (targets?.width !== width || targets.height !== height || targets.stride !== stride) {
-      targets?.destroy()
+      const stale = targets
       targets = createTargets(device, pipes, clamp, grade, width, height, stride)
+      if (stale) device.queue.onSubmittedWorkDone().then(() => stale.destroy())
     }
     const t = targets
     const [dx, dy, sx, sy] = sampleOffset(sample, stride, moving)
@@ -335,9 +341,8 @@ export async function createRenderer(canvas, fail) {
     render(encoder, pipes.present, [t.lens], [context.getCurrentTexture().createView()])
     if (measure) timer.resolve(encoder)
     device.queue.submit([encoder.finish()])
-    const done = device.queue.onSubmittedWorkDone()
-    if (measure) return Promise.all([done, timer.read()]).then(([, ms]) => ms)
-    return done
+    if (measure) timer.read(plan.epoch, width, height)
+    return device.queue.onSubmittedWorkDone()
   }
   return { prepare, draw }
 }

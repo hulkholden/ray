@@ -61,7 +61,7 @@ Press **P**, click the orange mode name beside the FPS counter, or use **Render 
 
 ## Rendering
 
-- The default navigation target is 60 FPS. The sampler uses the median completion time of eight submitted frames to adjust the moving pixel budget. Up to two frames can be in flight. The target is best effort and depends on hardware and display refresh rate.
+- The default navigation target is 60 FPS. The sampler uses the median completion time of eight submitted frames to adjust the moving pixel budget. At most one frame is kept in flight so walking stays smoothly paced without swapchain stalls. The target is best effort and depends on hardware and display refresh rate.
 - As soon as the camera changes, the old view's sample history is discarded. After 95 ms without motion, the sampler returns to the display resolution, capped at 2.4 megapixels and 4096 pixels per side. It accumulates a 32-bit floating-point running mean of linear HDR light before bloom and tone mapping. Stationary frames can take longer because they trace additional rays.
 - The sample counter reports accumulated camera samples per pixel. Each frame jitters the projection and cycles the secondary ray origin through each 2×2 or 3×3 pixel block. Depth and normal comparisons guide the reconstruction. Moving frames use one reflection ray per 4×4 block and spatial edge smoothing.
 - Three.js loads and positions the geometry. WebGPU rasterizes the static spotlight depth maps in both modes. A worker builds a bounding volume hierarchy over the ship's triangles. WGSL traverses it for off-screen reflections, diffuse indirect light and soft contact shadows. The first bounce evaluates the material and local direct lights at the hit point.
