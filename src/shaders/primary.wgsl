@@ -25,6 +25,13 @@ fn encodeSurface(m: Material, kind: f32) -> Surface {
                  vec4f(0.25 * sqrt(m.emission), kind));
 }
 
+@fragment fn surfaceOpaque(v: Varyings) -> Surface {
+  let ray = v.world - frame.eye;
+  let m = getMaterial(v.world, normalize(v.normal), v.detail, v.paint, v.finish,
+                      normalize(ray), frame.pixelAngle * length(ray), false);
+  return encodeSurface(m, v.finish.z);
+}
+
 @fragment fn surface(v: Varyings) -> Surface {
   let ray = v.world - frame.eye;
   let m = getMaterial(v.world, normalize(v.normal), v.detail, v.paint, v.finish,
@@ -43,24 +50,68 @@ struct CameraSurface {
 // Shoot through the same jittered pixel and clip planes as the triangle
 // pass. A miss leaves the cleared depth of 1 for the sky in the resolve.
 @fragment fn tracePrimary(@builtin(position) coord: vec4f) -> CameraSurface {
-  let far = unproject(coord.xy, 1.0) - frame.eye;
-  let dir = normalize(far);
+  let clip = (coord.xy / frame.size - 0.5) * vec2f(2.0, -2.0);
+  let p0 = frame.inversePV * vec4f(clip, 0.0, 1.0);
+  let p1 = p0 + frame.inversePV[2];
+  let far = p1.xyz / p1.w - frame.eye;
   let end = length(far);
-  var start = length(unproject(coord.xy, 0.0) - frame.eye);
+  let dir = far / end;
+  let nearDist = length(p0.xyz / p0.w - frame.eye);
+
+  var stack: array<u32, 28>;
+  var start = nearDist;
+  var mainHit = Hit(end, 0u, vec2f(0));
+  var mainMat: Material;
+  var mainKind = 0.0;
+  var hasMainMat = false;
   loop {
-    let hit = traverseBvh(frame.eye, dir, start, end, true, false);
-    if (hit.t >= end) { return CameraSurface(vec4f(0), vec4f(0), vec4f(0), 1.0); }
-    let p = frame.eye + dir * hit.t;
-    let attr = hitAttributes(hit);
+    mainHit = traceCameraBvh(frame.eye, dir, start, end, 0u, &stack);
+    if (mainHit.t >= end) { break; }
+    let firstVert = vertices[indices[tris[mainHit.tri].origTri * 3u]];
+    let kind = (firstVert.surface >> 16u) & 255u;
+    if (kind != 2u) { break; }
+    let p = frame.eye + dir * mainHit.t;
+    let attr = hitAttributes(mainHit);
     let m = getMaterial(p, attr.normal, attr.detail, attr.paint, attr.finish,
-                        dir, frame.pixelAngle * hit.t, false);
+                        dir, frame.pixelAngle * mainHit.t, false);
     if (m.opacity >= 0.5) {
-      let s = encodeSurface(m, attr.finish.z);
-      let clip = frame.projectionView * vec4f(p,1);
-      return CameraSurface(s.paint, s.normal, s.light, clip.z / clip.w);
+      mainMat = m;
+      mainKind = attr.finish.z;
+      hasMainMat = true;
+      break;
     }
-    // Strictly increase the lower bound without skipping the surface a
-    // fraction of a millimetre beneath a transparent label or grille.
-    start = hit.t;
+    start = mainHit.t;
   }
+
+  let decalRoot = u32(frame.decalRoot);
+  if (decalRoot != 0u) {
+    var dStart = nearDist;
+    let dEnd = mainHit.t;
+    loop {
+      let dHit = traceCameraBvh(frame.eye, dir, dStart, dEnd, decalRoot, &stack);
+      if (dHit.t >= dEnd) { break; }
+      let p = frame.eye + dir * dHit.t;
+      let attr = hitAttributes(dHit);
+      let m = getMaterial(p, attr.normal, attr.detail, attr.paint, attr.finish,
+                          dir, frame.pixelAngle * dHit.t, false);
+      if (m.opacity >= 0.5) {
+        let s = encodeSurface(m, attr.finish.z);
+        let clipPos = frame.projectionView * vec4f(p, 1.0);
+        return CameraSurface(s.paint, s.normal, s.light, clipPos.z / clipPos.w);
+      }
+      dStart = dHit.t;
+    }
+  }
+
+  if (mainHit.t >= end) { return CameraSurface(vec4f(0), vec4f(0), vec4f(0), 1.0); }
+  let p = frame.eye + dir * mainHit.t;
+  if (!hasMainMat) {
+    let attr = hitAttributes(mainHit);
+    mainMat = getMaterial(p, attr.normal, attr.detail, attr.paint, attr.finish,
+                          dir, frame.pixelAngle * mainHit.t, false);
+    mainKind = attr.finish.z;
+  }
+  let s = encodeSurface(mainMat, mainKind);
+  let clipPos = frame.projectionView * vec4f(p, 1.0);
+  return CameraSurface(s.paint, s.normal, s.light, clipPos.z / clipPos.w);
 }

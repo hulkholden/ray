@@ -48,10 +48,13 @@ export async function createPipelines(device, format) {
   }
   const passes = {
     shadow: pipeline(scene, 'shadow', null, [], true),
+    surfacesOpaque: pipeline(scene, 'primary', 'surfaceOpaque', [byte, byte, byte], true),
     surfaces: pipeline(scene, 'primary', 'surface', [byte, byte, byte], true),
     traced: pipeline(scene, 'fullscreen', 'tracePrimary', [byte, byte, byte], false, true),
     rays: pipeline(scene, 'fullscreen', 'trace', [hdr, hdr, hdr]),
+    raysMoving: pipeline(scene, 'fullscreen', 'traceMoving', [hdr, hdr, hdr]),
     shade: pipeline(scene, 'fullscreen', 'resolve', [hdr]),
+    shadeMoving: pipeline(scene, 'fullscreen', 'resolveMoving', [hdr]),
     mip: pipeline(lens, 'vertex', 'mip', [byte]),
     bright: pipeline(lens, 'vertex', 'bright', [hdr]),
     blur: pipeline(lens, 'vertex', 'blur', [hdr]),

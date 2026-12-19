@@ -76,7 +76,7 @@ export async function buildGeometry(root) {
 
 // Stop near the top of the BVH. Clusters of up to 2048 triangles keep the
 // CPU frustum test cheap while skipping whole bays and banks of equipment.
-function collectChunks(nodes) {
+function collectChunks(nodes, vertices, indices) {
   const bounds = new Float32Array(nodes.buffer, nodes.byteOffset, nodes.length)
   const chunks = []
   let start = 0
@@ -92,7 +92,16 @@ function collectChunks(nodes) {
         const box = new Box3()
         box.min.fromArray(bounds, base)
         box.max.fromArray(bounds, base + 4)
-        chunks.push({ box, start })
+        let cutout = false
+        if (vertices && indices) {
+          for (let i = start; i < end; i += 3) {
+            if (((vertices[indices[i] * 8 + 7] >>> 16) & 255) === 2) {
+              cutout = true
+              break
+            }
+          }
+        }
+        chunks.push({ box, start, end, cutout })
         start = end
       }
     }
@@ -101,10 +110,10 @@ function collectChunks(nodes) {
   return chunks
 }
 
-export function createDrawList(nodes, traceCount) {
+export function createDrawList(nodes, traceCount, vertices, indices) {
   // Keep just the coarse boxes alive once the full tree is on the GPU.
-  const chunks = collectChunks(nodes)
-  return (frustum, draw) => {
+  const chunks = collectChunks(nodes, vertices, indices)
+  const drawAll = (frustum, draw) => {
     let first = -1
     for (const chunk of chunks) {
       if (frustum.intersectsBox(chunk.box)) {
@@ -116,4 +125,36 @@ export function createDrawList(nodes, traceCount) {
     }
     if (first >= 0) draw(first, traceCount - first)
   }
+  if (!vertices || !indices) return drawAll
+  // Split opaque chunks (hardware Early-Z, no discard) from perforated cutout chunks.
+  const drawSplit = (frustum, drawOpaque, drawCutout) => {
+    let opFirst = -1
+    let opEnd = -1
+    const cutoutRanges = []
+    for (const chunk of chunks) {
+      if (!frustum.intersectsBox(chunk.box)) {
+        if (opFirst >= 0) {
+          drawOpaque(opFirst, opEnd - opFirst)
+          opFirst = -1
+        }
+        continue
+      }
+      if (chunk.cutout) {
+        if (opFirst >= 0) {
+          drawOpaque(opFirst, opEnd - opFirst)
+          opFirst = -1
+        }
+        const prev = cutoutRanges[cutoutRanges.length - 1]
+        if (prev && prev[1] === chunk.start) prev[1] = chunk.end
+        else cutoutRanges.push([chunk.start, chunk.end])
+      } else {
+        if (opFirst < 0) opFirst = chunk.start
+        opEnd = chunk.end
+      }
+    }
+    if (opFirst >= 0) drawOpaque(opFirst, opEnd - opFirst)
+    for (const [s, e] of cutoutRanges) drawCutout(s, e - s)
+  }
+  drawAll.split = drawSplit
+  return drawAll
 }

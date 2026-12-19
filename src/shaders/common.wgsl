@@ -12,6 +12,11 @@ struct Frame {
   beams: f32,
   rayOffset: vec2f,
   decalRoot: f32,
+  pad0: f32,
+  bvhMin: vec3f,
+  pad1: f32,
+  bvhSpan: vec3f,
+  pad2: f32,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var linearRepeat: sampler;

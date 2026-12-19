@@ -8,15 +8,21 @@ struct Vertex {
   surface: u32,
 }
 
-struct BvhNode {
-  lo: vec3f,
-  child: u32,
-  hi: vec3f,
+// 16-byte globally quantized BVH2 node (32 bytes per sibling pair — half the
+// bandwidth of float32 bounds):
+//   x = loX | (loY << 16), y = loZ | (hiX << 16), z = hiY | (hiZ << 16), w = child.
+// Compact 40-byte precomputed triangle in BVH leaf order.
+struct Tri {
+  ax: f32, ay: f32, az: f32,
+  e1x: f32, e1y: f32, e1z: f32,
+  e2x: f32, e2y: f32, e2z: f32,
+  origTri: u32,
 }
 
 @group(1) @binding(0) var<storage, read> vertices: array<Vertex>;
 @group(1) @binding(1) var<storage, read> indices: array<u32>;
-@group(1) @binding(2) var<storage, read> nodes: array<BvhNode>;
+@group(1) @binding(2) var<storage, read> nodes: array<vec4u>;
+@group(1) @binding(3) var<storage, read> tris: array<Tri>;
 
 fn decodeNormal(value: u32) -> vec3f {
   let xy = unpack2x16snorm(value);
@@ -27,89 +33,179 @@ fn decodeNormal(value: u32) -> vec3f {
 
 struct Hit {
   t: f32,
-  index: u32, // first of the three indices, valid for t < maxDist
+  tri: u32, // triangle index in tris[]
   uv: vec2f, // barycentric weights of the second and third vertices
 }
 
-fn boxEntry(node: BvhNode, origin: vec3f, inv: vec3f) -> f32 {
-  let a = (node.lo - origin) * inv;
-  let b = (node.hi - origin) * inv;
+fn safeInv(direction: vec3f) -> vec3f {
+  return 1.0 / select(direction, vec3f(1e-20), abs(direction) < vec3f(1e-20));
+}
+
+fn boxEntryQ(node: vec4u, qInv: vec3f, qOrigin: vec3f, minDist: f32) -> f32 {
+  let xy0 = unpack2x16unorm(node.x);
+  let z0x1 = unpack2x16unorm(node.y);
+  let yz1 = unpack2x16unorm(node.z);
+  let a = fma(vec3f(xy0, z0x1.x), qInv, qOrigin);
+  let b = fma(vec3f(z0x1.y, yz1), qInv, qOrigin);
   let lo = min(a, b);
   let hi = max(a, b);
-  let t0 = max(max(lo.x, lo.y), max(lo.z, 0.0));
+  let t0 = max(max(lo.x, lo.y), max(lo.z, minDist));
   let t1 = min(min(hi.x, hi.y), hi.z);
   return select(1e30, t0, t0 <= t1);
 }
 
-fn traverseBvh(origin: vec3f, direction: vec3f, minDist: f32, maxDist: f32,
-               cameraRay: bool, anyHit: bool) -> Hit {
-  // Parallel rays must not multiply an infinite reciprocal by zero.
-  let inv = 1.0 / select(direction, vec3f(1e-20), abs(direction) < vec3f(1e-20));
+// Front-face culled closest-hit traversal for primary rays on a single BVH2 root.
+// Shares a single 96-byte stack (MAX_DEPTH = 24) across main and decal trees.
+fn traceCameraBvh(origin: vec3f, direction: vec3f, minDist: f32, maxDist: f32,
+                  root: u32, stack: ptr<function, array<u32, 28>>) -> Hit {
+  let inv = safeInv(direction);
+  let qInv = frame.bvhSpan * inv;
+  let qOrigin = (frame.bvhMin - origin) * inv;
   var hit = Hit(maxDist, 0u, vec2f(0));
-  // The builder caps tree depth at 32. Store entry distances to prune
-  // postponed branches as soon as a closer hit turns up.
-  var stack: array<vec2u, 32>;
   var top = 0u;
-  var child = 0u;
-  var nextRoot = select(0u, u32(frame.decalRoot), cameraRay);
+  var child = root;
   loop {
     let tag = child >> 24u;
     if (tag == 0u) {
       let left = nodes[child];
       let right = nodes[child + 1u];
-      let a = boxEntry(left, origin, inv);
-      let b = boxEntry(right, origin, inv);
+      let a = boxEntryQ(left, qInv, qOrigin, minDist);
+      let b = boxEntryQ(right, qInv, qOrigin, minDist);
       if (min(a, b) < hit.t) {
         if (max(a, b) < hit.t) {
-          stack[top] = vec2u(select(left.child, right.child, a < b), bitcast<u32>(max(a, b)));
+          (*stack)[top] = select(left.w, right.w, a < b);
           top++;
         }
-        child = select(right.child, left.child, a < b);
+        child = select(right.w, left.w, a < b);
         continue;
       }
     } else {
       let first = child & 0xffffffu;
-      let end = first + 3u * (tag - 1u);
-      for (var i = first; i < end; i += 3u) {
-        let a = vertices[indices[i]].position;
-        let e1 = vertices[indices[i + 1u]].position - a;
-        let e2 = vertices[indices[i + 2u]].position - a;
+      let end = first + (tag - 1u);
+      for (var i = first; i < end; i++) {
+        let e2 = vec3f(tris[i].e2x, tris[i].e2y, tris[i].e2z);
         let h = cross(direction, e2);
+        let e1 = vec3f(tris[i].e1x, tris[i].e1y, tris[i].e1z);
         let det = dot(e1, h);
-        // Match raster back-face culling on camera rays only.
-        if (select(abs(det), det, cameraRay) < 1e-12) { continue; }
-        let s = origin - a;
+        if (det < 1e-12) { continue; }
+        let s = origin - vec3f(tris[i].ax, tris[i].ay, tris[i].az);
+        let u = dot(s, h);
+        if (u < 0.0 || u > det) { continue; }
         let q = cross(s, e1);
-        let uvt = vec3f(dot(s, h), dot(direction, q), dot(e2, q)) / det;
-        if (all(uvt.xy >= vec2f(0)) && uvt.z > minDist && uvt.x + uvt.y <= 1.0 && uvt.z < hit.t) {
-          hit = Hit(uvt.z, i, uvt.xy);
-          if (anyHit) { return hit; }
+        let v = dot(direction, q);
+        if (v < 0.0 || u + v > det) { continue; }
+        let invDet = 1.0 / det;
+        let hitT = dot(e2, q) * invDet;
+        if (hitT > minDist && hitT < hit.t) {
+          hit = Hit(hitT, i, vec2f(u, v) * invDet);
         }
       }
     }
-    loop {
-      if (top == 0u) {
-        if (nextRoot == 0u) { return hit; }
-        child = nextRoot;
-        nextRoot = 0u;
-        break;
-      }
-      top--;
-      let deferred = stack[top];
-      if (bitcast<f32>(deferred.y) < hit.t) {
-        child = deferred.x;
-        break;
-      }
-    }
+    if (top == 0u) { return hit; }
+    top--;
+    child = (*stack)[top];
   }
 }
 
-fn traceRay(origin: vec3f, direction: vec3f, maxDist: f32) -> Hit {
-  return traverseBvh(origin, direction, 0.0001, maxDist, false, false);
+// Two-sided closest-hit traversal for secondary reflection and diffuse rays.
+fn traceRay(origin: vec3f, direction: vec3f, maxDist: f32,
+            stack: ptr<function, array<u32, 28>>) -> Hit {
+  let inv = safeInv(direction);
+  let qInv = frame.bvhSpan * inv;
+  let qOrigin = (frame.bvhMin - origin) * inv;
+  var hit = Hit(maxDist, 0u, vec2f(0));
+  var top = 0u;
+  var child = 0u;
+  loop {
+    let tag = child >> 24u;
+    if (tag == 0u) {
+      let left = nodes[child];
+      let right = nodes[child + 1u];
+      let a = boxEntryQ(left, qInv, qOrigin, 0.0001);
+      let b = boxEntryQ(right, qInv, qOrigin, 0.0001);
+      if (min(a, b) < hit.t) {
+        if (max(a, b) < hit.t) {
+          (*stack)[top] = select(left.w, right.w, a < b);
+          top++;
+        }
+        child = select(right.w, left.w, a < b);
+        continue;
+      }
+    } else {
+      let first = child & 0xffffffu;
+      let end = first + (tag - 1u);
+      for (var i = first; i < end; i++) {
+        let e2 = vec3f(tris[i].e2x, tris[i].e2y, tris[i].e2z);
+        let h = cross(direction, e2);
+        let e1 = vec3f(tris[i].e1x, tris[i].e1y, tris[i].e1z);
+        let det = dot(e1, h);
+        if (abs(det) < 1e-12) { continue; }
+        let invDet = 1.0 / det;
+        let s = origin - vec3f(tris[i].ax, tris[i].ay, tris[i].az);
+        let u = dot(s, h) * invDet;
+        if (u < 0.0 || u > 1.0) { continue; }
+        let q = cross(s, e1);
+        let v = dot(direction, q) * invDet;
+        if (v < 0.0 || u + v > 1.0) { continue; }
+        let hitT = dot(e2, q) * invDet;
+        if (hitT > 0.0001 && hitT < hit.t) {
+          hit = Hit(hitT, i, vec2f(u, v));
+        }
+      }
+    }
+    if (top == 0u) { return hit; }
+    top--;
+    child = (*stack)[top];
+  }
 }
 
-fn occluded(origin: vec3f, direction: vec3f, maxDist: f32) -> bool {
-  return traverseBvh(origin, direction, 0.0001, maxDist, false, true).t < maxDist;
+// Two-sided any-hit traversal for contact shadows sharing the same 96-byte stack.
+fn occluded(origin: vec3f, direction: vec3f, maxDist: f32,
+            stack: ptr<function, array<u32, 28>>) -> bool {
+  let inv = safeInv(direction);
+  let qInv = frame.bvhSpan * inv;
+  let qOrigin = (frame.bvhMin - origin) * inv;
+  var top = 0u;
+  var child = 0u;
+  loop {
+    let tag = child >> 24u;
+    if (tag == 0u) {
+      let left = nodes[child];
+      let right = nodes[child + 1u];
+      let a = boxEntryQ(left, qInv, qOrigin, 0.0001);
+      let b = boxEntryQ(right, qInv, qOrigin, 0.0001);
+      if (min(a, b) < maxDist) {
+        if (max(a, b) < maxDist) {
+          (*stack)[top] = select(left.w, right.w, a < b);
+          top++;
+        }
+        child = select(right.w, left.w, a < b);
+        continue;
+      }
+    } else {
+      let first = child & 0xffffffu;
+      let end = first + (tag - 1u);
+      for (var i = first; i < end; i++) {
+        let e2 = vec3f(tris[i].e2x, tris[i].e2y, tris[i].e2z);
+        let h = cross(direction, e2);
+        let e1 = vec3f(tris[i].e1x, tris[i].e1y, tris[i].e1z);
+        let det = dot(e1, h);
+        if (abs(det) < 1e-12) { continue; }
+        let invDet = 1.0 / det;
+        let s = origin - vec3f(tris[i].ax, tris[i].ay, tris[i].az);
+        let u = dot(s, h) * invDet;
+        if (u < 0.0 || u > 1.0) { continue; }
+        let q = cross(s, e1);
+        let v = dot(direction, q) * invDet;
+        if (v < 0.0 || u + v > 1.0) { continue; }
+        let hitT = dot(e2, q) * invDet;
+        if (hitT > 0.0001 && hitT < maxDist) { return true; }
+      }
+    }
+    if (top == 0u) { return false; }
+    top--;
+    child = (*stack)[top];
+  }
 }
 
 struct HitAttributes {
@@ -120,9 +216,10 @@ struct HitAttributes {
 }
 
 fn hitAttributes(hit: Hit) -> HitAttributes {
-  let a = vertices[indices[hit.index]];
-  let b = vertices[indices[hit.index+1u]];
-  let c = vertices[indices[hit.index+2u]];
+  let base = tris[hit.tri].origTri * 3u;
+  let a = vertices[indices[base]];
+  let b = vertices[indices[base + 1u]];
+  let c = vertices[indices[base + 2u]];
   let w = vec3f(1.0 - hit.uv.x - hit.uv.y, hit.uv);
   let n = normalize(decodeNormal(a.normal)*w.x + decodeNormal(b.normal)*w.y + decodeNormal(c.normal)*w.z);
   let detail = partCoords(a.detailXY,a.detailZ)*w.x + partCoords(b.detailXY,b.detailZ)*w.y

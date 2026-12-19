@@ -105,6 +105,32 @@ fn fingerOil(plane: vec2f, width: f32) -> f32 {
   return smoothstep(0.6, 0.82, seed) * (1.0 - smoothstep(0.58, 1.0, length(tip))) * (0.63 + 0.28 * ridges);
 }
 
+// Lightweight secondary-bounce material evaluator: avoids dragging triplanar
+// alloy, finger oil, decals, markings, and wear code into the ray bounce shader.
+fn getSecondaryMaterial(n: vec3f, detail: vec3f, paint: vec4f, finish: vec4f,
+                        rayDir: vec3f, footprint: f32) -> Material {
+  let kind = u32(finish.b * 255.0 + 0.5);
+  let gain = 16.0 * paint.a * paint.a;
+  let base = paint.rgb * paint.rgb;
+  var m = Material(base, finish.r, n, finish.g, base * gain, 1.0);
+  if (kind == 5u) {
+    return Material(vec3f(0.0), 0.0, n, 0.13, spaceSky(rayDir), 1.0);
+  }
+  if (kind == 3u) {
+    let width = footprint * inverseSqrt(max(abs(dot(rayDir, n)), 0.08));
+    let lod = log2(max(1.0, width * 700.0));
+    let pixel = textureSampleLevel(displays, linearRepeat, detail.xy, clamp(lod - 1.5, 0.0, 3.4)).rgb;
+    let lines = sin(detail.y * 6433.982) * (1.0 - smoothstep(0.00036, 0.0011, width));
+    m.emission = pixel * pixel * gain * (1.68 + 0.24 * lines);
+    if (isGallery()) {
+      let peak = max(max(m.emission.r, m.emission.g), m.emission.b);
+      m.emission = mix(m.emission, vec3f(0.33, 0.78, 1.4) * peak, 0.58) * 0.93;
+    }
+    m.base = vec3f(0.004, 0.008, 0.012);
+  }
+  return m;
+}
+
 fn getMaterial(p: vec3f, n: vec3f, detail: vec3f, paint: vec4f, finish: vec4f,
                rayDir: vec3f, footprint: f32, secondary: bool) -> Material {
   let kind = u32(finish.b * 255.0 + 0.5);
@@ -172,16 +198,26 @@ fn getMaterial(p: vec3f, n: vec3f, detail: vec3f, paint: vec4f, finish: vec4f,
   // Triplanar alloy. RG encodes the bump slope, B the tarnish and A the
   // roughness. The projection stays continuous over elbows and bevels.
   let q = p * 0.69;
-  let tx = textureSampleLevel(alloy, linearRepeat, q.zy, lod);
-  let ty = textureSampleLevel(alloy, linearRepeat, q.xz, lod);
-  let tz = textureSampleLevel(alloy, linearRepeat, q.xy, lod);
   let n2 = n * n;
   let n8 = n2 * n2 * n2 * n2;
   let w = n8 / max(0.0001, n8.x + n8.y + n8.z);
-  let dirt = w.x * tx + w.y * ty + w.z * tz;
-  var bump = w.x * vec3f(0.0, tx.g - 0.5, tx.r - 0.5)
-           + w.y * vec3f(ty.r - 0.5, 0.0, ty.g - 0.5)
-           + w.z * vec3f(tz.r - 0.5, tz.g - 0.5, 0.0);
+  var dirt = vec4f(0.0);
+  var bump = vec3f(0.0);
+  if (w.x > 0.001) {
+    let tx = textureSampleLevel(alloy, linearRepeat, q.zy, lod);
+    dirt += w.x * tx;
+    bump += w.x * vec3f(0.0, tx.g - 0.5, tx.r - 0.5);
+  }
+  if (w.y > 0.001) {
+    let ty = textureSampleLevel(alloy, linearRepeat, q.xz, lod);
+    dirt += w.y * ty;
+    bump += w.y * vec3f(ty.r - 0.5, 0.0, ty.g - 0.5);
+  }
+  if (w.z > 0.001) {
+    let tz = textureSampleLevel(alloy, linearRepeat, q.xy, lod);
+    dirt += w.z * tz;
+    bump += w.z * vec3f(tz.r - 0.5, tz.g - 0.5, 0.0);
+  }
   let deck = (1.0 - smoothstep(0.014, 0.035, abs(p.y))) * max(0.0, n.y);
   let brushUV = mat2x2f(0.997, 0.077, -0.077, 0.997) * plane * vec2f(3.8, 0.39);
   let brush = textureSampleLevel(alloy, linearRepeat, brushUV, lod + 0.65).b;
